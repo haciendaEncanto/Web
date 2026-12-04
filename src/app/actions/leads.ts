@@ -1,5 +1,6 @@
 "use server";
 
+import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendWhatsAppNotification, sendWhatsAppToPhone, buildLeadMessage } from "@/lib/callmebot";
@@ -92,9 +93,11 @@ export async function resendLeadNotification(
     isResend: true,
   });
 
-  void sendWhatsAppNotification(msg);
+  after(() => sendWhatsAppNotification(msg));
   if (asesorPhone && asesorApiKey) {
-    void sendWhatsAppToPhone(asesorPhone, asesorApiKey, msg);
+    const phone = asesorPhone;
+    const apiKey = asesorApiKey;
+    after(() => sendWhatsAppToPhone(phone, apiKey, msg));
   }
 
   return { error: null };
