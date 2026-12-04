@@ -1,6 +1,7 @@
 "use server";
 
 import { headers } from "next/headers";
+import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createRawAdminClient } from "@/lib/supabase/admin";
 import { z } from "zod";
@@ -145,15 +146,15 @@ export async function submitContactForm(
     if (error) throw new Error(error.message);
   } catch {
     // Supabase no disponible — intentar notificación CallMeBot y guiar al usuario a WhatsApp
-    void sendWhatsAppNotification(waMsg);
+    after(() => sendWhatsAppNotification(waMsg));
     return {
       error:
         "En este momento no podemos registrar tu mensaje. Por favor, escríbenos directamente al WhatsApp +57 315 006 1597",
     };
   }
 
-  // Notificación CallMeBot al número central — fire and forget
-  void sendWhatsAppNotification(waMsg);
+  // Notificación CallMeBot al número central — after() evita que Vercel congele la función antes del envío
+  after(() => sendWhatsAppNotification(waMsg));
 
   return { success: true };
 }

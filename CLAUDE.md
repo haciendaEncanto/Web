@@ -33,7 +33,7 @@ Dominio anterior `@haciendaencanto.com` (sin guión) eliminado en migración 202
 - **Editor**: galería (dnd-kit, límite 8/cat), videos, imágenes-sitio (8 claves site_content), testimonios, paquetes, contenido (cláusulas + datos hacienda)
 - **Tabs ficha cliente**: /planner/clientes/[id]/ y /admin/clientes/[id]/ — tabs Contrato/Actividades/Invitados/Documentos/Pagos/Playlist vía `ClienteTabNav`
 - **Permisos asesor**: lista clientes + tabs Editar/Documentos/Contrato/Pagos (NO Playlist/Invitados/Actividades). Orden de servicio restringida a planner/admin
-- **Flujo contacto**: whatsapp requerido, round-robin vía asesor_assignments, CallMeBot fire & forget. Panel /asesor-comercial con contactos asignados
+- **Flujo contacto**: whatsapp requerido, asignación manual de leads, CallMeBot vía `after()` al número central 573017187553. Panel /asesor-comercial con contactos asignados
 - **Seguridad**: HTTP headers en next.config.ts (CSP, X-Frame-Options, etc.), rate limiting login (login_attempts, 15 min, máx 5 fallos), Zod en SAs
 - **Resiliencia Supabase outage (ago 2026)**: queries en try/catch con defaults tipados. Videos hero y galería hardcodeados a Colombia Hosting. CSP + remotePatterns incluyen `contenido.hacienda-encanto.com`
 - **Recuperación contraseña**: /reset-password + /update-password (token_hash PKCE browser-side). Admin: CambiarPasswordButton vía `admin.updateUserById`
@@ -102,8 +102,10 @@ Dominio anterior `@haciendaencanto.com` (sin guión) eliminado en migración 202
 - **Colombia Hosting fallback**: `FALLBACK_IMG`/`FALLBACK_IMAGES` a nivel de módulo. Videos hero hardcodeados en page.tsx y EventPageTemplate. Queries Supabase en try/catch con defaults tipados. Fallbacks adicionales en page.tsx: `aliados` (Jaime Guarín) y `sliderImages` (8 fotos). Blog: artículos hardcodeados como `fb0`–`fb3` en `BlogSection.tsx`, `/blog/page.tsx` y `/blog/[slug]/page.tsx`. Estado actual de fallbacks (2026-09-02): `fb0`="Mis XV 2026" (2026-08-18, en BD ✅), `fb1`="Cómo elegir el lugar perfecto para tu boda" (2026-06-15, en BD ✅ id e7e2c35c), `fb2`="Por qué elegir una hacienda para tu evento empresarial" (2026-09-02, en BD ✅ id 8cdf0e9c), `fb3`="Eventos empresariales en la naturaleza" (2026-06-15, solo fallback). Cuando Supabase responde, los 3 artículos en BD reemplazan los fallbacks automáticamente.
 
 **Flujo de contacto WhatsApp**
-- Round-robin: `asesor_assignments` ordenado `total_assignments ASC, last_assigned_at ASC NULLS FIRST`. Comparador usa `!== null` explícito (no falsiness — para no saltar asesores con 0 asignaciones).
-- CallMeBot: fire & forget, nunca bloquea. Usa `CALLMEBOT_PHONE_CENTRAL + CALLMEBOT_API_KEY_CENTRAL` si configuradas.
+- Asignación de leads **manual** desde `/admin/leads` (`reassignLead` en `leads.ts`). Sin asignación automática.
+- CallMeBot: **solo existe un número registrado — `573017187553`** (central). Requiere `CALLMEBOT_PHONE_CENTRAL` + `CALLMEBOT_API_KEY_CENTRAL`; si falta alguna se loguea error y **no se envía a ningún número de respaldo** (las variables de prueba `CALLMEBOT_PHONE`/`CALLMEBOT_API_KEY` ya no existen).
+- Envíos envueltos en `after()` de `next/server` (nunca `void` — Vercel congela la función tras la respuesta). Timeout 10 s (AbortController). CallMeBot responde 200 aunque falle: el body se revisa (`invalid|not registered|error|...`) y se registra con `console.error`. Teléfonos pasan por `normalizarTelefono()` → `57XXXXXXXXXX`. Logs `[callmebot]` solo con tipo (`central`/`asesor`) y resultado — nunca datos del cliente.
+- Asesores: solo reciben WhatsApp (al reenviar un lead) si su perfil tiene `callmebot_api_key`. Sin key no reciben notificación — comportamiento esperado, no error.
 - `contact_status`: `unread|read|replied|en_proceso`. RLS: asesor_comercial → solo asignados; wedding_planner/admin/gerente → todos (via `is_admin_or_gerente()`).
 - `profiles.phone`: privado — solo seleccionado en `/admin/usuarios`.
 
@@ -154,7 +156,7 @@ Live en **https://www.hacienda-encanto.com**. Dominio Vercel. Código 100% compl
 5. **Regenerar `src/types/database.ts`** — `supabase gen types typescript --project-id oewqyckeqolrpjbjevap > src/types/database.ts`. Tablas nuevas (`staff`, `blog_posts`, `contact_attempts`, `promociones`, `cotizacion_config`, `cotizaciones`) aún usan `createRawAdminClient()` porque database.ts no las conoce.
 6. **Videos y fotos empresarial/revelación** — subir desde `/editor/videos` y `/editor/galeria` cuando el cliente los entregue.
 7. **Tour 360°** — cargar URL en site_content clave `tour_360_url` desde `/editor/contenido`. Vista360.tsx ya oculta si no hay URL.
-8. **Registrar asesores en CallMeBot** — enviar `I allow callmebot.com to send me messages` al `+1(347)798-2047`, configurar `CALLMEBOT_API_KEY_CENTRAL` en Vercel.
+8. **CallMeBot** — verificar en Vercel `CALLMEBOT_PHONE_CENTRAL=573017187553` y `CALLMEBOT_API_KEY_CENTRAL`; borrar `CALLMEBOT_PHONE`/`CALLMEBOT_API_KEY` si existen. (Opcional) Para notificar a un asesor: que envíe `I allow callmebot.com to send me messages` al `+1(347)798-2047` y guardar su key en `profiles.callmebot_api_key`.
 9. **Verificar Supabase Dashboard** — Rate Limits, JWT expiry 3600s, RLS en todas las tablas.
 10. **Pruebas usuarios reales** — Jonny Delgado (planner) y David Castillo (asesor): crear cliente→contrato→aprobación→orden→documentos→pagos.
 
@@ -169,7 +171,7 @@ src/
     update-password/page.tsx          ← standalone (fuera de (auth)); verifyOtp browser-side
     actions/
       auth.ts                         ← login (redirect por rol), logout, requestPasswordReset, updatePassword
-      contact.ts                      ← submitContactForm (Zod + IP rate limit + reCAPTCHA + round-robin + CallMeBot)
+      contact.ts                      ← submitContactForm (Zod + IP rate limit + reCAPTCHA + CallMeBot central vía after())
       contactos-asesor.ts / crear-cliente.ts / contrato-aprobacion.ts / contrato-items.ts
       orden-servicio.ts / actividades.ts / invitados.ts / salon-maps.ts / pagos.ts / documentos.ts / playlist.ts
       admin/usuarios.ts               ← crearUsuario, editarUsuario, toggleUsuarioActivo, cambiarPassword

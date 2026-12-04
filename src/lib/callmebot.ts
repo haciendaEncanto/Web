@@ -28,44 +28,56 @@ export function buildLeadMessage(params: {
   ].join("\n");
 }
 
+const CALLMEBOT_TIMEOUT_MS = 10_000;
+
+// CallMeBot puede responder HTTP 200 aunque el envío haya fallado; el error viene en el body.
+const CALLMEBOT_ERROR_PATTERN = /invalid|not registered|error|not allowed|paused|blocked|limit/i;
+
+// Normaliza a formato 57XXXXXXXXXX (sin espacios, guiones, paréntesis ni +).
+export function normalizarTelefono(phone: string): string {
+  const digits = phone.replace(/[\s\-()+]/g, "");
+  return digits.startsWith("3") ? `57${digits}` : digits;
+}
+
+// Nunca lanza: los fallos se registran con console.error. Los logs no incluyen datos del cliente.
 async function callMeBot(phone: string, apiKey: string, message: string, label: string): Promise<void> {
   const url = new URL("https://api.callmebot.com/whatsapp.php");
-  url.searchParams.set("phone", phone);
+  url.searchParams.set("phone", normalizarTelefono(phone));
   url.searchParams.set("text", message);
   url.searchParams.set("apikey", apiKey);
-  const maskedUrl = url.toString().replace(/apikey=[^&]+/, `apikey=${apiKey.slice(0, 4)}***`);
-  console.log(`[callmebot] ${label} → ${maskedUrl}`);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), CALLMEBOT_TIMEOUT_MS);
   try {
-    const res = await fetch(url.toString());
+    const res = await fetch(url.toString(), { signal: controller.signal });
     const body = await res.text();
-    console.log(`[callmebot] ${label} status:`, res.status, "| body:", body.slice(0, 300));
+    if (!res.ok || CALLMEBOT_ERROR_PATTERN.test(body)) {
+      throw new Error(`CallMeBot respondió ${res.status}: ${body.replace(/<[^>]*>/g, " ").trim().slice(0, 200)}`);
+    }
+    console.log(`[callmebot] ${label}: enviado`);
   } catch (err) {
-    console.log(`[callmebot] ${label} error:`, err instanceof Error ? err.message : err);
+    const reason =
+      err instanceof Error && err.name === "AbortError"
+        ? `timeout tras ${CALLMEBOT_TIMEOUT_MS / 1000}s`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    console.error(`[callmebot] ${label}: fallido —`, reason);
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-// Envía al número central (usa central si está configurada, de lo contrario al de prueba).
+// Envía al número central. Sin fallback: si faltan las credenciales centrales no se envía nada.
 export async function sendWhatsAppNotification(message: string): Promise<void> {
-  const hasCentral =
-    process.env.CALLMEBOT_PHONE_CENTRAL && process.env.CALLMEBOT_API_KEY_CENTRAL;
-
-  const phone = hasCentral
-    ? process.env.CALLMEBOT_PHONE_CENTRAL!
-    : process.env.CALLMEBOT_PHONE;
-  const apiKey = hasCentral
-    ? process.env.CALLMEBOT_API_KEY_CENTRAL!
-    : process.env.CALLMEBOT_API_KEY;
-
-  console.log("[callmebot] env:", {
-    CALLMEBOT_PHONE_CENTRAL: process.env.CALLMEBOT_PHONE_CENTRAL ? "configurada" : "NO configurada",
-    CALLMEBOT_API_KEY_CENTRAL: process.env.CALLMEBOT_API_KEY_CENTRAL ? "configurada" : "NO configurada",
-    usandoCentral: !!hasCentral,
-    phone: phone ? `${phone.slice(0, 4)}***${phone.slice(-3)}` : "MISSING",
-    apiKey: apiKey ? `${apiKey.slice(0, 4)}***` : "MISSING",
-  });
+  const phone = process.env.CALLMEBOT_PHONE_CENTRAL;
+  const apiKey = process.env.CALLMEBOT_API_KEY_CENTRAL;
 
   if (!phone || !apiKey) {
-    console.log("[callmebot] abortando — faltan credenciales");
+    console.error(
+      "[callmebot] central: no enviado — faltan variables de entorno:",
+      [!phone && "CALLMEBOT_PHONE_CENTRAL", !apiKey && "CALLMEBOT_API_KEY_CENTRAL"].filter(Boolean).join(", ")
+    );
     return;
   }
 
@@ -78,5 +90,5 @@ export async function sendWhatsAppToPhone(
   apiKey: string,
   message: string
 ): Promise<void> {
-  await callMeBot(phone, apiKey, message, `asesor-${phone.slice(-4)}`);
+  await callMeBot(phone, apiKey, message, "asesor");
 }
